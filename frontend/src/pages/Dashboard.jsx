@@ -1,13 +1,18 @@
-import Tank from '../components/Tank'
 import LevelChart from '../components/LevelChart'
+import SignalBars from '../components/SignalBars'
+import Tank from '../components/Tank'
 import { api } from '../api'
+import { STATUS, duration, estimate, formatLitres, timeAgo } from '../format'
+import { useIsDesktop } from '../useIsDesktop'
 import { usePolling } from '../usePolling'
-import { STATUS, estimate, formatLitres, timeAgo } from '../format'
 
-export default function Dashboard({ latest, onOpenHistory }) {
-  // Small 6-hour preview chart; refreshes every 30 s (history changes slowly)
+export default function Dashboard({ latest, go }) {
+  const isDesktop = useIsDesktop()
+  // Slower-changing data refreshes less often than the live level (saves data/battery)
   const { data: history } = usePolling((s) => api.history(6, s), 30000)
   const { data: stats } = usePolling((s) => api.stats(24, s), 30000)
+  const { data: usage } = usePolling((s) => api.usage(7, s), 60000)
+  const { data: device } = usePolling((s) => api.device(s), 15000)
 
   if (!latest.has_data) {
     return (
@@ -20,14 +25,14 @@ export default function Dashboard({ latest, onOpenHistory }) {
   }
 
   const s = latest.settings
-  const status = STATUS[latest.status]
+  const status = STATUS[latest.status] ?? STATUS.normal
   const eta = estimate(latest)
   const rate = latest.rate_lpm
 
   return (
-    <>
+    <div className="dash">
       {latest.status !== 'normal' && (
-        <div className={`alert alert--${status.tone}`} role="alert">
+        <div className={`alert alert--${status.tone} dash__alert`} role="alert">
           <span className="alert__dot" />
           {latest.status === 'low'
             ? `Water is below ${s.low_alert_percent}%. Consider turning on the motor.`
@@ -35,7 +40,7 @@ export default function Dashboard({ latest, onOpenHistory }) {
         </div>
       )}
 
-      <section className="card hero">
+      <section className="card hero dash__hero">
         <div className="hero__tank">
           <Tank percent={latest.level_percent} tone={status.tone} />
         </div>
@@ -56,36 +61,95 @@ export default function Dashboard({ latest, onOpenHistory }) {
               </span>
             )}
           </div>
-          {eta && (
-            <div className="hero__eta muted">
-              {eta.filling ? 'Full in' : 'Empty in'} ~{eta.text}
-            </div>
-          )}
+          {eta && <div className="hero__eta muted">{eta.filling ? 'Full in' : 'Empty in'} ~{eta.text}</div>}
         </div>
       </section>
 
-      <section className="stats">
+      <section className="stats dash__stats">
         <Stat label="24h low" value={stats?.min != null ? `${stats.min}%` : '—'} />
         <Stat label="24h high" value={stats?.max != null ? `${stats.max}%` : '—'} />
         <Stat label="24h avg" value={stats?.avg != null ? `${stats.avg}%` : '—'} />
         <Stat label="Updated" value={timeAgo(latest.seconds_ago)} />
       </section>
 
-      <section className="card">
+      <section className="card dash__chart">
         <div className="card__head">
           <h3>Last 6 hours</h3>
-          <button className="link" onClick={onOpenHistory}>See history →</button>
+          <button className="link" onClick={() => go('history')}>See history →</button>
         </div>
         <LevelChart data={history} hours={6} low={s.low_alert_percent}
-          high={s.high_alert_percent} height={180} />
+          high={s.high_alert_percent} height={isDesktop ? 300 : 180} />
       </section>
 
-      <section className="card details">
+      <div className="dash__side">
+        <Insights usage={usage} onOpen={() => go('usage')} />
+        <DeviceCard device={device} latest={latest} />
+      </div>
+    </div>
+  )
+}
+
+function Insights({ usage, onOpen }) {
+  if (!usage) return <section className="card insights"><h3>Today's usage</h3><div className="skeleton skeleton--sm" /></section>
+  const today = usage[usage.length - 1]
+  const yesterday = usage[usage.length - 2]
+  const pastDays = usage.slice(0, -1).filter((d) => d.used > 0)
+  const avg = pastDays.length ? pastDays.reduce((a, d) => a + d.used, 0) / pastDays.length : 0
+  const change = yesterday?.used ? Math.round(((today.used - yesterday.used) / yesterday.used) * 100) : null
+
+  // How much of an average day has been used so far
+  const progress = avg ? Math.min(100, (today.used / avg) * 100) : 0
+
+  return (
+    <section className="card insights">
+      <div className="card__head">
+        <h3>Today's usage</h3>
+        <button className="link" onClick={onOpen}>Details →</button>
+      </div>
+      <div className="insights__main">
+        <span className="insights__value">{formatLitres(today.used)}</span>
+        <span className="muted"> L used</span>
+      </div>
+      <div className="progress" aria-label="Compared with an average day">
+        <span style={{ width: `${progress}%` }} />
+      </div>
+      <div className="insights__grid">
+        <div>
+          <span className="muted small">vs yesterday</span>
+          <b className={change == null ? '' : change > 0 ? 'text-warn' : 'text-ok'}>
+            {change == null ? '—' : `${change > 0 ? '+' : ''}${change}%`}
+          </b>
+        </div>
+        <div>
+          <span className="muted small">Daily avg</span>
+          <b>{formatLitres(avg)} L</b>
+        </div>
+        <div>
+          <span className="muted small">Refills today</span>
+          <b>{today.refills}</b>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function DeviceCard({ device, latest }) {
+  return (
+    <section className="card device">
+      <div className="card__head">
+        <h3>ESP32 sensor</h3>
+        <span className={`pill ${latest.online ? 'pill--ok' : 'pill--warn'}`}>
+          {latest.online ? 'Online' : 'Offline'}
+        </span>
+      </div>
+      <div className="details">
+        <Row label="Wi-Fi signal" value={<SignalBars rssi={device?.rssi ?? latest.rssi} />} />
         <Row label="Sensor distance" value={`${latest.distance_cm} cm`} />
-        <Row label="Tank height" value={`${s.tank_height_cm} cm`} />
-        <Row label="Alert levels" value={`${s.low_alert_percent}% – ${s.high_alert_percent}%`} />
-      </section>
-    </>
+        <Row label="Online for" value={device?.online_since ? duration(device.online_since) : '—'} />
+        <Row label="Readings (24h)" value={device ? device.readings_24h.toLocaleString('en-IN') : '—'} />
+        <Row label="Outages (24h)" value={device ? device.outages_24h : '—'} />
+      </div>
+    </section>
   )
 }
 

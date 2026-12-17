@@ -20,9 +20,10 @@ SENSOR_GAP = 25.0
 
 
 def send(url: str, key: str, distance: float):
+    body = {"distance_cm": round(distance, 1), "rssi": random.randint(-68, -52)}
     req = urllib.request.Request(
         f"{url}/api/readings",
-        data=json.dumps({"distance_cm": round(distance, 1)}).encode(),
+        data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "X-API-Key": key},
         method="POST",
     )

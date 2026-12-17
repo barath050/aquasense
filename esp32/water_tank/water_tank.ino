@@ -85,7 +85,9 @@ void sendReading(float distance) {
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-API-Key", API_KEY);
 
-  String body = "{\"distance_cm\":" + String(distance, 1) + "}";
+  // distance + Wi-Fi signal strength (shown on the dashboard's device card)
+  String body = "{\"distance_cm\":" + String(distance, 1) +
+                ",\"rssi\":" + String(WiFi.RSSI()) + "}";
   int code = http.POST(body);
 
   if (code == 201) {
