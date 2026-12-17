@@ -8,7 +8,9 @@ stores it in SQLite, and serves it to the React dashboard.
 Run:  uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 """
 
+import asyncio
 import os
+import random
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -27,6 +29,10 @@ FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
 # Simple shared key so random devices on the network can't post fake data.
 # The ESP32 code must send the same key in the "X-API-Key" header.
 DEVICE_API_KEY = os.getenv("DEVICE_API_KEY", "tank-secret-123")
+
+# DEMO_MODE=1 -> the server makes its own fake readings (used for the public website,
+# where no real ESP32 is connected). Visitors also can't change settings or delete data.
+DEMO_MODE = os.getenv("DEMO_MODE", "0") == "1"
 
 # A device is shown as "offline" if no reading arrived within this many seconds.
 OFFLINE_AFTER_SECONDS = 30
@@ -122,10 +128,78 @@ class SettingsIn(BaseModel):
 
 
 # ---------------------------------------------------------------- app
+# ---------------------------------------------------------------- demo mode
+def insert_reading(db, distance_cm: float, s: dict, when: datetime):
+    percent, litres = distance_to_level(distance_cm, s)
+    db.execute(
+        "INSERT INTO readings (distance_cm, level_percent, litres, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (round(distance_cm, 1), percent, litres, when.isoformat(timespec="milliseconds")),
+    )
+
+
+class FakeTank:
+    """Water is used slowly through the day; when low, the 'motor' refills it."""
+
+    def __init__(self):
+        self.level = 65.0
+        self.filling = False
+
+    def step(self, minutes: float) -> float:
+        # people use more water in the morning and evening
+        hour = datetime.now().hour
+        usage = 0.25 if hour in (6, 7, 8, 18, 19, 20) else 0.1
+        if self.filling:
+            self.level += 1.8 * minutes
+            if self.level >= 95:
+                self.filling = False
+        else:
+            self.level -= usage * minutes * random.uniform(0.6, 1.4)
+            if self.level <= 18:
+                self.filling = True
+        self.level = max(0.0, min(100.0, self.level))
+        return self.level
+
+    def distance(self, s: dict) -> float:
+        d = s["sensor_gap_cm"] + (100 - self.level) / 100 * s["tank_height_cm"]
+        return d + random.uniform(-0.4, 0.4)   # sensor noise
+
+
+fake_tank = FakeTank()
+
+
+def seed_demo_history():
+    """Fill the last 24 hours so the charts aren't empty after a restart."""
+    with get_db() as db:
+        if db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] > 0:
+            return
+        s = load_settings(db)
+        t = now_utc() - timedelta(hours=24)
+        while t < now_utc():
+            fake_tank.step(2)
+            insert_reading(db, fake_tank.distance(s), s, t)
+            t += timedelta(minutes=2)
+
+
+async def demo_loop():
+    while True:
+        await asyncio.sleep(3)
+        with get_db() as db:
+            s = load_settings(db)
+            fake_tank.step(3 / 60 * 20)   # sped up a little so changes are visible
+            insert_reading(db, fake_tank.distance(s), s, now_utc())
+
+
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+    task = None
+    if DEMO_MODE:
+        seed_demo_history()
+        task = asyncio.create_task(demo_loop())
     yield
+    if task:
+        task.cancel()
 
 
 app = FastAPI(title="Smart Water Tank API", version="1.0", lifespan=lifespan)
@@ -165,7 +239,7 @@ def latest():
         ).fetchone()
 
         if row is None:
-            return {"has_data": False, "online": False, "settings": s}
+            return {"has_data": False, "online": False, "settings": s, "demo": DEMO_MODE}
 
         created = datetime.fromisoformat(row["created_at"])
         age = (now_utc() - created).total_seconds()
@@ -193,6 +267,7 @@ def latest():
             "rate_lpm": rate,
             "updated_at": row["created_at"],
             "settings": s,
+            "demo": DEMO_MODE,
         }
 
 
@@ -252,6 +327,8 @@ def get_settings():
 
 @app.put("/api/settings")
 def update_settings(new: SettingsIn):
+    if DEMO_MODE:
+        raise HTTPException(403, "Settings are locked on the public demo")
     if new.low_alert_percent >= new.high_alert_percent:
         raise HTTPException(400, "Low alert must be below high alert")
     with get_db() as db:
@@ -263,6 +340,8 @@ def update_settings(new: SettingsIn):
 @app.delete("/api/readings")
 def clear_readings():
     """Remove all readings (useful after testing with the simulator)."""
+    if DEMO_MODE:
+        raise HTTPException(403, "Not allowed on the public demo")
     with get_db() as db:
         db.execute("DELETE FROM readings")
     return {"ok": True}

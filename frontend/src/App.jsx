@@ -27,7 +27,7 @@ export default function App() {
           <svg viewBox="0 0 24 24" className="brand__logo"><path d="M12 2C9 6.5 6 10 6 14a6 6 0 0 0 12 0c0-4-3-7.5-6-12z" /></svg>
           <div>
             <div className="brand__name">AquaSense</div>
-            <div className="brand__sub">Home water tank</div>
+            <div className="brand__sub">{latest?.demo ? "Live demo · simulated sensor" : "Home water tank"}</div>
           </div>
         </div>
         <div className={`conn ${error ? 'conn--err' : online ? 'conn--on' : 'conn--off'}`}>
