@@ -23,16 +23,147 @@ const EXPORTS = [
   { hours: 24 * 30, label: 'Last 30 days' },
 ]
 
-export default function Settings({ demo, theme, setTheme, notify, setNotify, onSaved }) {
+export default function Settings({ user, onLogout, demo, theme, setTheme, notify, setNotify, onSaved }) {
+  const isAdmin = user.role === 'admin'
   return (
     <div className="page page--narrow">
       <h2 className="page__title">Settings</h2>
+      <Account user={user} onLogout={onLogout} demo={demo} />
       <Appearance theme={theme} setTheme={setTheme} />
       <Notifications notify={notify} setNotify={setNotify} />
-      <TankSetup demo={demo} onSaved={onSaved} />
-      <DataSection demo={demo} />
+      <TankSetup demo={demo} isAdmin={isAdmin} onSaved={onSaved} />
+      {isAdmin && <Users me={user} demo={demo} />}
+      <DataSection demo={demo} isAdmin={isAdmin} />
       <About demo={demo} />
     </div>
+  )
+}
+
+function Account({ user, onLogout, demo }) {
+  const [open, setOpen] = useState(false)
+  const [cur, setCur] = useState('')
+  const [next, setNext] = useState('')
+  const [msg, setMsg] = useState(null)
+
+  const change = async (e) => {
+    e.preventDefault()
+    if (next.length < 6) return setMsg({ tone: 'danger', text: 'New password must be at least 6 characters' })
+    try {
+      await api.changePassword(cur, next)
+      setMsg({ tone: 'ok', text: 'Password changed. Other devices have been logged out.' })
+      setCur(''); setNext(''); setOpen(false)
+    } catch (err) {
+      setMsg({ tone: 'danger', text: err.message })
+    }
+  }
+
+  return (
+    <section className="card section">
+      <div className="section__row">
+        <div className="account">
+          <span className="avatar avatar--lg" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span>
+          <div>
+            <h3>{user.username}</h3>
+            <p className="muted small">{user.role === 'admin' ? 'Admin · can change settings and users' : 'Viewer · can see the tank'}</p>
+          </div>
+        </div>
+        <button className="btn btn--small btn--ghost btn--neutral" onClick={onLogout}>Log out</button>
+      </div>
+      {!(demo && user.username === 'demo') && (
+        open ? (
+          <form className="form" onSubmit={change}>
+            <label className="field"><span className="field__label">Current password</span>
+              <div className="field__input"><input type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} /></div>
+            </label>
+            <label className="field"><span className="field__label">New password</span>
+              <div className="field__input"><input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} placeholder="At least 6 characters" /></div>
+            </label>
+            <div className="export">
+              <button className="btn btn--small">Save password</button>
+              <button type="button" className="btn btn--small btn--ghost btn--neutral" onClick={() => setOpen(false)}>Cancel</button>
+            </div>
+          </form>
+        ) : <button className="link left" onClick={() => { setOpen(true); setMsg(null) }}>Change password</button>
+      )}
+      <div aria-live="polite" aria-atomic="true">{msg && <div className={`alert alert--${msg.tone}`}>{msg.text}</div>}</div>
+    </section>
+  )
+}
+
+function Users({ me, demo }) {
+  const [list, setList] = useState(null)
+  const [form, setForm] = useState({ username: '', password: '', role: 'viewer' })
+  const [msg, setMsg] = useState(null)
+
+  const load = () => api.users().then(setList).catch((e) => setMsg({ tone: 'danger', text: e.message }))
+  useEffect(() => { load() }, [])
+  const pendingCount = list?.filter((u) => u.status === 'pending').length || 0
+
+  const add = async (e) => {
+    e.preventDefault()
+    if (!form.username.trim() || !form.password) return setMsg({ tone: 'danger', text: 'Enter a username and password' })
+    try {
+      await api.addUser(form.username.trim(), form.password, form.role)
+      setMsg({ tone: 'ok', text: `Account "${form.username.trim()}" created.` })
+      setForm({ username: '', password: '', role: 'viewer' })
+      load()
+    } catch (err) {
+      setMsg({ tone: 'danger', text: err.message })
+    }
+  }
+
+  const approve = async (u) => {
+    try {
+      await api.approveUser(u.id)
+      setMsg({ tone: 'ok', text: `${u.username} can now log in.` })
+      load()
+    } catch (err) { setMsg({ tone: 'danger', text: err.message }) }
+  }
+
+  const remove = async (u) => {
+    const pending = u.status === 'pending'
+    if (!window.confirm(pending ? `Reject the sign-up from "${u.username}"?` : `Delete the account "${u.username}"?`)) return
+    try { await api.deleteUser(u.id); load() } catch (err) { setMsg({ tone: 'danger', text: err.message }) }
+  }
+
+  return (
+    <section className="card section">
+      <div>
+        <h3>Users {pendingCount > 0 && <span className="badge" aria-label={`${pendingCount} waiting`}>{pendingCount}</span>}</h3>
+        <p className="muted small">People who sign up with their email wait here until you approve them. You can also add family members directly. Viewers can see the tank but can't change settings.</p>
+      </div>
+      <ul className="users">
+        {list?.map((u) => (
+          <li key={u.id} className={u.status === 'pending' ? 'is-pending' : ''}>
+            <span className="avatar" aria-hidden="true">{u.username.slice(0, 1).toUpperCase()}</span>
+            <span className="users__name">
+              {u.username}{u.id === me.id && <span className="muted small"> (you)</span>}
+              {u.email && <span className="users__email muted small">{u.email}</span>}
+            </span>
+            {u.status === 'pending' ? <>
+              <span className="pill pill--warn">waiting</span>
+              <button className="btn btn--small" onClick={() => approve(u)}>Approve</button>
+              <button className="link danger" onClick={() => remove(u)}>Reject</button>
+            </> : <>
+              <span className={`pill ${u.role === 'admin' ? 'pill--warn' : 'pill--ok'}`}>{u.role}</span>
+              {u.id !== me.id && <button className="link danger" onClick={() => remove(u)}>Remove</button>}
+            </>}
+          </li>
+        ))}
+      </ul>
+      {!demo && (
+        <form className="users__add" onSubmit={add}>
+          <div className="field__input"><input placeholder="Username" autoCapitalize="none" aria-label="New username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></div>
+          <div className="field__input"><input type="password" placeholder="Password (6+)" aria-label="New password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
+          <select aria-label="Role" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+            <option value="viewer">Viewer</option>
+            <option value="admin">Admin</option>
+          </select>
+          <button className="btn btn--small">Add user</button>
+        </form>
+      )}
+      <div aria-live="polite" aria-atomic="true">{msg && <div className={`alert alert--${msg.tone}`}>{msg.text}</div>}</div>
+    </section>
   )
 }
 
@@ -95,7 +226,8 @@ function Notifications({ notify, setNotify }) {
   )
 }
 
-function TankSetup({ demo, onSaved }) {
+function TankSetup({ demo, isAdmin, onSaved }) {
+  const locked = demo || !isAdmin
   const [form, setForm] = useState(null)
   const [msg, setMsg] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -123,7 +255,8 @@ function TankSetup({ demo, onSaved }) {
     <form className="card form" onSubmit={save}>
       <div>
         <h3>Tank setup</h3>
-        {demo && <p className="muted small">🔒 Locked on the public demo.</p>}
+        {demo ? <p className="muted small">🔒 Locked on the public demo.</p>
+          : !isAdmin && <p className="muted small">🔒 Only an admin can change these.</p>}
       </div>
       {!form ? <div className="muted">Loading…</div> : (
         <>
@@ -132,7 +265,7 @@ function TankSetup({ demo, onSaved }) {
               <label key={f.key} className="field">
                 <span className="field__label">{f.label}</span>
                 <div className="field__input">
-                  <input type="number" inputMode="decimal" step="any" required disabled={demo}
+                  <input type="number" inputMode="decimal" step="any" required disabled={locked}
                     value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
                   <span className="field__unit">{f.unit}</span>
                 </div>
@@ -141,14 +274,14 @@ function TankSetup({ demo, onSaved }) {
             ))}
           </div>
           {msg && <div className={`alert alert--${msg.tone}`}>{msg.text}</div>}
-          {!demo && <button className="btn" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>}
+          {!locked && <button className="btn" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>}
         </>
       )}
     </form>
   )
 }
 
-function DataSection({ demo }) {
+function DataSection({ demo, isAdmin }) {
   const [hours, setHours] = useState(24)
   const [msg, setMsg] = useState(null)
 
@@ -172,9 +305,9 @@ function DataSection({ demo }) {
         <select value={hours} onChange={(e) => setHours(Number(e.target.value))} aria-label="Export period">
           {EXPORTS.map((x) => <option key={x.hours} value={x.hours}>{x.label}</option>)}
         </select>
-        <a className="btn btn--small" href={api.exportUrl(hours)} download>⬇ Export CSV</a>
+        <button type="button" className="btn btn--small" onClick={() => api.downloadCsv(hours).catch((e) => setMsg(e.message))}>⬇ Export CSV</button>
       </div>
-      {!demo && <button type="button" className="btn btn--ghost" onClick={clear}>Clear all readings</button>}
+      {!demo && isAdmin && <button type="button" className="btn btn--ghost" onClick={clear}>Clear all readings</button>}
       {msg && <div className="alert alert--ok">{msg}</div>}
     </section>
   )
@@ -185,10 +318,10 @@ function About({ demo }) {
     <section className="card section about">
       <h3>About</h3>
       <div className="details">
-        <div className="row"><span className="muted">App</span><span>AquaSense v2.0</span></div>
+        <div className="row"><span className="muted">App</span><span>AquaSense v2.1</span></div>
         <div className="row"><span className="muted">Mode</span><span>{demo ? 'Public demo (simulated)' : 'Live ESP32'}</span></div>
         <div className="row"><span className="muted">Hardware</span><span>ESP32 + JSN-SR04T</span></div>
-        <div className="row"><span className="muted">Stack</span><span>React · FastAPI · SQLite</span></div>
+        <div className="row"><span className="muted">Stack</span><span>React · FastAPI · PostgreSQL</span></div>
         <div className="row"><span className="muted">API docs</span><a className="link" href="/docs" target="_blank" rel="noreferrer">Open /docs ↗</a></div>
       </div>
     </section>

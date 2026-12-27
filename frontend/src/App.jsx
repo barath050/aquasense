@@ -5,7 +5,8 @@ import Dashboard from './pages/Dashboard'
 import History from './pages/History'
 import Settings from './pages/Settings'
 import Usage from './pages/Usage'
-import { api } from './api'
+import Login from './pages/Login'
+import { api, hasToken, setToken } from './api'
 import { useStoredState, useTheme } from './preferences'
 import { useAlerts } from './useAlerts'
 import { usePolling } from './usePolling'
@@ -24,10 +25,59 @@ function readHash() {
   return TABS.some((t) => t.id === id) ? id : 'home'
 }
 
+/**
+ * Login gate: checks the saved token first. Logged in -> the app (Shell),
+ * otherwise the login / first-time setup screen.
+ */
 export default function App() {
+  const [theme, setTheme] = useTheme()
+  const [user, setUser] = useState(null)
+  const [status, setStatus] = useState(null)       // from /api/auth/status
+  const [checking, setChecking] = useState(true)
+  const [offline, setOffline] = useState(false)
+
+  const loadStatus = useCallback(async () => {
+    try { setStatus(await api.authStatus()); setOffline(false) } catch { setOffline(true) }
+  }, [])
+
+  useEffect(() => {
+    (async () => {
+      if (hasToken()) {
+        try { setUser(await api.me()) } catch { /* token expired -> login screen */ }
+      }
+      await loadStatus()
+      setChecking(false)
+    })()
+    const onLoggedOut = () => { setUser(null); loadStatus() }
+    window.addEventListener('aquasense:logged-out', onLoggedOut)
+    return () => window.removeEventListener('aquasense:logged-out', onLoggedOut)
+  }, [loadStatus])
+
+  const logout = async () => {
+    try { await api.logout() } catch { /* already logged out */ }
+    setToken(null); setUser(null); loadStatus()
+  }
+
+  if (checking) return <div className="auth"><div className="skeleton auth__loading" /></div>
+  if (!user) {
+    if (offline && !status) {
+      return (
+        <div className="auth"><div className="auth__card empty-state">
+          <div className="empty-state__icon">⚠️</div>
+          <h2>Can't reach the server</h2>
+          <p>Check your internet connection, then try again.</p>
+          <button className="btn" onClick={() => { setChecking(true); loadStatus().then(() => setChecking(false)) }}>Try again</button>
+        </div></div>
+      )
+    }
+    return <Login status={status} onLoggedIn={setUser} />
+  }
+  return <Shell user={user} onLogout={logout} theme={theme} setTheme={setTheme} />
+}
+
+function Shell({ user, onLogout, theme, setTheme }) {
   const [tab, setTab] = useState(readHash)
   const [refreshKey, setRefreshKey] = useState(0)
-  const [theme, setTheme] = useTheme()
   const [notify, setNotify] = useStoredState('notify', false)
 
   // The live reading is fetched once here (every 3 s) and shared by all pages.
@@ -76,6 +126,8 @@ export default function App() {
           <div className={`conn ${error ? 'conn--err' : online ? 'conn--on' : 'conn--off'}`}>
             <span className="conn__dot" /><span className="conn__text">{statusText}</span>
           </div>
+          <button className="avatar" title={`${user.username} (${user.role})`} aria-label={`Account: ${user.username}`}
+            onClick={() => go('settings')}>{user.username.slice(0, 1).toUpperCase()}</button>
         </div>
       </header>
 
@@ -84,7 +136,7 @@ export default function App() {
           <div className="card empty-state">
             <div className="empty-state__icon">⚠️</div>
             <h2>Can't reach the server</h2>
-            <p>Make sure the backend is running on your PC and your phone is on the same Wi-Fi.</p>
+            <p>Check your internet connection. The server may also be waking up — wait a minute.</p>
           </div>
         )}
         {!latest && !error && <div className="skeleton" />}
@@ -93,8 +145,8 @@ export default function App() {
         {latest && tab === 'history' && <History settings={latest.settings} />}
         {tab === 'alerts' && <Alerts events={alerts.events} lastSeen={alerts.lastSeen} markAllRead={alerts.markAllRead} />}
         {tab === 'settings' && (
-          <Settings demo={latest?.demo} theme={theme} setTheme={setTheme} notify={notify} setNotify={setNotify}
-            onSaved={() => setRefreshKey((k) => k + 1)} />
+          <Settings user={user} onLogout={onLogout} demo={latest?.demo} theme={theme} setTheme={setTheme}
+            notify={notify} setNotify={setNotify} onSaved={() => setRefreshKey((k) => k + 1)} />
         )}
       </main>
 

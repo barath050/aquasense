@@ -35,7 +35,7 @@ export default function History({ settings }) {
         <div className="card__head"><h3>Water level</h3>
           <div className="card__actions">
             {loading && <span className="muted small">Loading…</span>}
-            <a className="btn btn--small btn--ghost btn--neutral" href={api.exportUrl(hours)} download>⬇ CSV</a>
+            <button className="btn btn--small btn--ghost btn--neutral" onClick={() => api.downloadCsv(hours)}>⬇ CSV</button>
           </div>
         </div>
         <LevelChart data={data} hours={hours} low={settings?.low_alert_percent}

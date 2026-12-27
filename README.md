@@ -59,18 +59,55 @@ npm run build
 Now the backend serves the dashboard too. Open **http://<your-PC-IP>:8000** on the phone.
 In Chrome on Android: ⋮ menu → *Add to Home screen* to install it like an app.
 
-## 5. ESP32
+## 5. Login (v2.1)
 
-1. Open `esp32/water_tank/water_tank.ino` in the Arduino IDE.
-2. Change `WIFI_SSID`, `WIFI_PASSWORD` and `SERVER_URL` (your PC's IP from `ipconfig`).
-3. Upload, open the Serial Monitor at 115200 baud.
+- The first time you open the app it asks you to **create the admin account**.
+- Admin can add family members in **Settings → Users** (role *viewer* = can see, can't change settings).
+- Passwords are stored as PBKDF2 hashes, never as plain text. 5 wrong tries → locked for 5 minutes.
+- Public demo login: `demo` / `demo123`.
+- **Sign up with email:** on the login screen, *Create an account* → enter Gmail → a 6-digit code is emailed →
+  enter the code and choose a username/password → the account waits until the admin taps **Approve**
+  in Settings → Users. Then the person can log in with their username **or** email.
+  Codes expire in 10 minutes, 5 wrong tries cancel a code, one new code per minute.
+
+## 6. Cloud (v2.1) – works without your PC
+
+| Service on Render | What it is |
+|---|---|
+| `aquasense` | Public demo, fake sensor |
+| `aquasense-live` | Your real tank. Data saved in **Neon PostgreSQL** |
+
+On Render → `aquasense-live` → **Environment**, add:
+- `DATABASE_URL` – the Neon connection string (keep it secret, never put it in GitHub)
+- `DEVICE_API_KEY` – any long random text; the ESP32 must send the same
+- `BREVO_API_KEY` and `MAIL_FROM` – for emailing sign-up codes (see below)
+
+### Email for sign-up codes (Brevo, free 300 emails/day)
+Render's free plan blocks normal email (SMTP), so codes are sent through Brevo's HTTPS API.
+1. Make a free account at brevo.com.
+2. *Senders, domains & IPs* → add your Gmail as a sender and verify it (Brevo emails you a link).
+3. *SMTP & API* → *API keys* → create a key.
+4. On Render add `BREVO_API_KEY` = that key and `MAIL_FROM` = your verified Gmail.
+Without these, codes are printed in the server log instead (useful for testing on your PC).
+
+Without `DATABASE_URL` the backend uses a local SQLite file (`backend/water_tank.db`), handy for testing on your PC.
+
+## 7. ESP32
+
+1. In `esp32/water_tank/`, copy `secrets.example.h` and rename the copy to `secrets.h`.
+2. Fill in Wi-Fi name, password, `SERVER_URL` (`https://aquasense-live.onrender.com/api/readings`) and `API_KEY` (same as `DEVICE_API_KEY` on Render).
+   `secrets.h` is in `.gitignore`, so it never goes to GitHub.
+3. Open `water_tank.ino` in the Arduino IDE, upload, open the Serial Monitor at 115200 baud.
+   `Sent -> {...}` means the cloud accepted the reading.
 
 ## API
 
 | Method | URL | Used by |
 |---|---|---|
 | POST | `/api/readings` `{ "distance_cm": 60.5 }` + header `X-API-Key` | ESP32 |
-| GET | `/api/latest` | Dashboard (every 3 s) |
+| GET | `/api/auth/status` · POST `/api/auth/login` · `/api/auth/setup` · `/api/auth/logout` | Login screen |
+| GET / POST / DELETE | `/api/users` | Settings → Users (admin) |
+| GET | `/api/latest` | Dashboard (every 3 s) – needs login (`Authorization: Bearer <token>`) |
 | GET | `/api/history?hours=24` | Charts (averaged into 120 points) |
 | GET | `/api/stats?hours=24` | Min / max / average |
 | GET / PUT | `/api/settings` | Settings page |

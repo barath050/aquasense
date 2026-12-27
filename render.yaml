@@ -1,11 +1,40 @@
-# Render Blueprint - deploys the backend + dashboard as one free web service
+# Render Blueprint - two free web services from the same code
+#
+#  aquasense       public DEMO (fake sensor, demo/demo123 login) - for anyone
+#  aquasense-live  YOUR REAL TANK - ESP32 readings, saved in Neon PostgreSQL
+#
+# After the first deploy, open aquasense-live > Environment and paste:
+#   DATABASE_URL    = your Neon connection string (postgresql://...)
+#   DEVICE_API_KEY  = a long random key; put the same one in esp32 secrets.h
+#   BREVO_API_KEY   = Brevo API key (for sign-up codes by email)
+#   MAIL_FROM       = the sender email you verified in Brevo
 services:
   - type: web
     name: aquasense
     runtime: python
     plan: free
+    region: singapore
     buildCommand: pip install -r backend/requirements.txt && cd frontend && npm install && npm run build
     startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: DEMO_MODE
         value: "1"
+
+  - type: web
+    name: aquasense-live
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r backend/requirements.txt && cd frontend && npm install && npm run build
+    startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DEMO_MODE
+        value: "0"
+      - key: DATABASE_URL
+        sync: false          # secret - typed in on Render, never stored in GitHub
+      - key: DEVICE_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false

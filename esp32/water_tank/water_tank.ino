@@ -1,8 +1,9 @@
 /*
-  Smart Water Tank - ESP32 + JSN-SR04T / SN-SR04T
+  Smart Water Tank (AquaSense v2.1) - ESP32 + JSN-SR04T / SN-SR04T
 
-  Reads the distance to the water every 3 seconds and sends it to the
-  FastAPI backend running on your PC.
+  Every 3 seconds: measure the distance to the water and send it to the
+  cloud server (Render, over HTTPS). Works from any Wi-Fi with internet -
+  your PC does not need to be on.
 
   WIRING
     Sensor 5V   -> ESP32 VIN (5V from USB)
@@ -11,27 +12,25 @@
     Sensor Echo -> 1k resistor -> GPIO 18
                    GPIO 18 -> 1k -> 1k -> GND   (voltage divider, 5V -> 3.3V)
 
-  BEFORE UPLOADING, change the 4 values in the CONFIG section.
+  SETUP
+    1. Copy secrets.example.h, rename it to secrets.h (same folder).
+    2. Put your Wi-Fi name/password, server URL and device key in it.
+    3. Upload. Open Serial Monitor at 115200 baud.
 */
 
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-
-// ===================== CONFIG =====================
-const char* WIFI_SSID     = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-// Your PC's IP address (run "ipconfig" in CMD, look for IPv4 Address)
-const char* SERVER_URL    = "http://192.168.1.10:8000/api/readings";
-const char* API_KEY       = "tank-secret-123";   // must match the backend
-// ==================================================
+#include "secrets.h"            // WIFI_SSID, WIFI_PASSWORD, SERVER_URL, API_KEY
 
 #define TRIG_PIN 5
 #define ECHO_PIN 18
-#define LED_PIN  2           // onboard LED: blinks when a reading is sent
+#define LED_PIN  2              // onboard LED: blinks when a reading is accepted
 
 const unsigned long SEND_INTERVAL_MS = 3000;
-const int SAMPLES = 5;       // take 5 readings and use the middle one (removes spikes)
+const int SAMPLES = 5;          // take 5 readings and use the middle one (removes spikes)
 
+// ---------------------------------------------------------------- sensor
 float readDistanceOnce() {
   digitalWrite(TRIG_PIN, LOW);
   delayMicroseconds(5);
@@ -41,7 +40,7 @@ float readDistanceOnce() {
 
   long duration = pulseIn(ECHO_PIN, HIGH, 30000);   // timeout 30 ms (~5 m)
   if (duration == 0) return -1;                     // no echo
-  return duration * 0.0343 / 2.0;                  // cm
+  return duration * 0.0343 / 2.0;                   // time x speed of sound / 2 = cm
 }
 
 // Median of several readings: more stable than a single reading
@@ -60,6 +59,7 @@ float readDistance() {
   return v[n / 2];
 }
 
+// ---------------------------------------------------------------- Wi-Fi
 void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) return;
   Serial.print("Connecting to WiFi");
@@ -78,10 +78,18 @@ void connectWiFi() {
   }
 }
 
+// ---------------------------------------------------------------- cloud
+WiFiClientSecure secureClient;   // for https:// (Render)
+WiFiClient plainClient;          // for http:// (backend on your PC)
+const bool USE_HTTPS = strncmp(SERVER_URL, "https://", 8) == 0;
+
 void sendReading(float distance) {
   HTTPClient http;
-  http.begin(SERVER_URL);
-  http.setTimeout(4000);
+  if (USE_HTTPS) http.begin(secureClient, SERVER_URL);
+  else           http.begin(plainClient, SERVER_URL);
+
+  // A sleeping free Render server can take a while to answer the first time
+  http.setTimeout(15000);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-API-Key", API_KEY);
 
@@ -93,17 +101,29 @@ void sendReading(float distance) {
   if (code == 201) {
     Serial.println("Sent -> " + http.getString());
     digitalWrite(LED_PIN, HIGH); delay(50); digitalWrite(LED_PIN, LOW);
+  } else if (code == 401) {
+    Serial.println("Server says WRONG API KEY - check API_KEY in secrets.h matches Render");
+  } else if (code < 0) {
+    Serial.printf("Could not reach server (%s) - waking up or no internet?\n",
+                  http.errorToString(code).c_str());
   } else {
-    Serial.printf("Send failed, HTTP code %d\n", code);   // -1 = PC not reachable
+    Serial.printf("Send failed, HTTP code %d: %s\n", code, http.getString().c_str());
   }
   http.end();
 }
 
+// ---------------------------------------------------------------- main
 void setup() {
   Serial.begin(115200);
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
+
+  // Encrypt the connection but skip checking the server's certificate.
+  // Simple and fine for a student project (no certificate to update yearly).
+  secureClient.setInsecure();
+
+  Serial.printf("AquaSense ESP32 -> %s\n", SERVER_URL);
   connectWiFi();
 }
 
